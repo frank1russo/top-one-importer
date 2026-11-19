@@ -1,12 +1,12 @@
 import csv
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Border, Font, PatternFill, Side
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,10 +27,13 @@ HEADERS = [
     "PnL",
     "Commission",
     "Total PnL",
+    "Daily Total PnL",
 ]
 
 CURRENCY_FORMAT = '$#,##0.00;($#,##0.00);$0.00'
 DATETIME_FORMAT = "yyyy/mm/dd hh:mm:ss"
+TRADING_DAY_START = time(18, 0)
+OUTLINE_BORDER = Side(style="thin")
 
 
 def normalized_key(value: str) -> str:
@@ -168,6 +171,51 @@ def apply_trade_row_formatting(worksheet, excel_row: int) -> None:
         worksheet.cell(excel_row, 9).fill = PatternFill(fill_type="solid", fgColor="FFFF00")
 
 
+def trading_day(close_time: datetime) -> date:
+    day = close_time.date()
+    return day + timedelta(days=1) if close_time.time() >= TRADING_DAY_START else day
+
+
+def apply_outline_border(
+    worksheet,
+    start_row: int,
+    end_row: int,
+    start_column: int,
+    end_column: int,
+) -> None:
+    for row in range(start_row, end_row + 1):
+        for column in range(start_column, end_column + 1):
+            worksheet.cell(row, column).border = Border(
+                left=OUTLINE_BORDER if column == start_column else None,
+                right=OUTLINE_BORDER if column == end_column else None,
+                top=OUTLINE_BORDER if row == start_row else None,
+                bottom=OUTLINE_BORDER if row == end_row else None,
+            )
+
+
+def apply_trading_day_formatting(worksheet, first_trade_row: int, last_trade_row: int) -> None:
+    for row in range(first_trade_row, last_trade_row + 1):
+        for column in range(1, len(HEADERS) + 1):
+            worksheet.cell(row, column).border = Border()
+
+    group_start = first_trade_row
+    group_day = trading_day(worksheet.cell(group_start, 7).value)
+    for row in range(first_trade_row + 1, last_trade_row + 1):
+        row_day = trading_day(worksheet.cell(row, 7).value)
+        if row_day == group_day:
+            continue
+
+        worksheet.cell(row - 1, 13, f"=SUM(L{group_start}:L{row - 1})")
+        worksheet.cell(row - 1, 13).number_format = CURRENCY_FORMAT
+        apply_outline_border(worksheet, group_start, row - 1, 1, len(HEADERS))
+        group_start = row
+        group_day = row_day
+
+    worksheet.cell(last_trade_row, 13, f"=SUM(L{group_start}:L{last_trade_row})")
+    worksheet.cell(last_trade_row, 13).number_format = CURRENCY_FORMAT
+    apply_outline_border(worksheet, group_start, last_trade_row, 1, len(HEADERS))
+
+
 def trade_key(values: list[object]) -> tuple[object, ...]:
     ticket = str(values[0]).strip()
     return ("ticket", ticket) if ticket else ("trade", *values[1:])
@@ -178,19 +226,22 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
     legacy_sheet_name = csv_path.name[:31]
     if sheet_name in workbook.sheetnames:
         worksheet = workbook[sheet_name]
-        existing_headers = [worksheet.cell(1, column).value for column in range(1, len(HEADERS) + 1)]
-        if existing_headers != HEADERS:
+        existing_headers = [worksheet.cell(1, column).value for column in range(1, len(HEADERS))]
+        daily_header = worksheet.cell(1, len(HEADERS)).value
+        if existing_headers != HEADERS[:-1] or daily_header not in (None, HEADERS[-1]):
             raise ValueError(f"Unexpected headers in worksheet {sheet_name!r}")
     elif legacy_sheet_name in workbook.sheetnames:
         worksheet = workbook[legacy_sheet_name]
         worksheet.title = sheet_name
-        existing_headers = [worksheet.cell(1, column).value for column in range(1, len(HEADERS) + 1)]
-        if existing_headers != HEADERS:
+        existing_headers = [worksheet.cell(1, column).value for column in range(1, len(HEADERS))]
+        daily_header = worksheet.cell(1, len(HEADERS)).value
+        if existing_headers != HEADERS[:-1] or daily_header not in (None, HEADERS[-1]):
             raise ValueError(f"Unexpected headers in worksheet {sheet_name!r}")
     else:
         worksheet = workbook.create_sheet(sheet_name)
         worksheet.append(HEADERS)
 
+    worksheet.cell(1, len(HEADERS), HEADERS[-1])
     worksheet.freeze_panes = "A2"
     header_font = Font(bold=True)
     for cell in worksheet[1]:
@@ -216,11 +267,23 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
             existing_keys.add(key)
             new_trades.append(values)
 
+    trade_rows = [
+        [worksheet.cell(row, column).value for column in range(1, 12)]
+        for row in range(2, total_row)
+    ]
+    trade_rows.extend(new_trades)
+
     if total_row <= worksheet.max_row:
         worksheet.delete_rows(total_row)
 
-    for values in new_trades:
-        worksheet.append(values + [None])
+    existing_trade_count = len(trade_rows) - len(new_trades)
+    if existing_trade_count:
+        worksheet.delete_rows(2, existing_trade_count)
+    if trade_rows:
+        trade_rows.sort(key=lambda values: values[6], reverse=True)
+
+    for values in trade_rows:
+        worksheet.append(values + [None, None])
         excel_row = worksheet.max_row
         worksheet.cell(excel_row, 12, f"=J{excel_row}-K{excel_row}")
         apply_trade_row_formatting(worksheet, excel_row)
@@ -228,9 +291,18 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
     total_row = worksheet.max_row + 1
     worksheet.cell(total_row, 1, "Total:")
     worksheet.cell(total_row, 12, f"=SUM(L2:L{total_row - 1})")
+    if trade_rows:
+        apply_trading_day_formatting(worksheet, 2, total_row - 1)
+    worksheet.cell(total_row, 13, f"=SUM(M2:M{total_row - 1})")
     worksheet.cell(total_row, 1).font = header_font
     worksheet.cell(total_row, 12).font = header_font
     worksheet.cell(total_row, 12).number_format = CURRENCY_FORMAT
+    worksheet.cell(total_row, 13).font = header_font
+    worksheet.cell(total_row, 13).number_format = CURRENCY_FORMAT
+    apply_outline_border(worksheet, 1, 1, 1, len(HEADERS))
+    for column in range(1, len(HEADERS) + 1):
+        worksheet.cell(total_row, column).border = Border()
+    apply_outline_border(worksheet, total_row, total_row, 1, len(HEADERS))
 
     autosize_columns(worksheet)
     return worksheet, total_row, len(new_trades)
@@ -257,7 +329,7 @@ def main() -> None:
 
     if summary.max_row:
         summary.delete_rows(1, summary.max_row)
-    summary.append(["Worksheet", "Total PnL"])
+    summary.append(["Worksheet", "Total PnL", "Remaining Amount Until Funding"])
     summary.freeze_panes = "A2"
     header_font = Font(bold=True)
     for cell in summary[1]:
@@ -267,8 +339,9 @@ def main() -> None:
         worksheet, total_row, new_count = update_trade_worksheet(workbook, csv_path)
         summary_row = summary.max_row + 1
         escaped_name = worksheet.title.replace("'", "''")
-        summary.append([worksheet.title, f"='{escaped_name}'!L{total_row}"])
+        summary.append([worksheet.title, f"='{escaped_name}'!L{total_row}", f"=3000-B{summary_row}"])
         summary.cell(summary_row, 2).number_format = CURRENCY_FORMAT
+        summary.cell(summary_row, 3).number_format = CURRENCY_FORMAT
         print(f"{worksheet.title}: added {new_count} new trades")
 
     summary_total_row = summary.max_row + 1
