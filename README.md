@@ -1,11 +1,18 @@
 # top-one-importer
 Reads one or more csv files from Top One Futures and converts it to an excel file. 
 
-Each csv is placed in its own worksheet. Trades are grouped into trading days that start at
-6:00pm Eastern the evening before and end at 5:00pm on the trading day. Each worksheet calculates
-Total PnL per trade and a daily Total PnL on the final trade row of each group.
+Each csv is placed in its own worksheet. Trades are sorted by Open Time ascending and grouped into
+trading days that start at 6:00pm Eastern the evening before and end at 5:00pm on the trading day.
+Each worksheet shows commissions as negative amounts, calculates Total PnL per trade, and shows a
+daily Total PnL on the final trade row of each group.
 
-The final excel file contains a summary worksheet that includes a sum of all accounts.
+The Summary worksheet lists accounts sorted by status and account name, and reports each account's
+Active or Inactive status, Total PnL, successful and failed trade counts, win percentage, and
+remaining amount until funding, plus totals across accounts. An account is marked inactive when its
+CSV filename contains the word "Inactive" (case-insensitive). Only accounts with a CSV in the
+imports folder appear on the summary. Account worksheets are ordered with Active accounts first,
+alphabetically within each group. Win percentage is winning trades divided by wins plus losses;
+breakeven trades are excluded.
 
 To download the csv files log into your accounts at toponefutures.com, click on the account tab on
 the left and choose an account. Scroll to the bottom of the account page, click the Trade History 

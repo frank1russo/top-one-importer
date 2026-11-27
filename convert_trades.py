@@ -33,7 +33,7 @@ HEADERS = [
 CURRENCY_FORMAT = '$#,##0.00;($#,##0.00);$0.00'
 DATETIME_FORMAT = "yyyy/mm/dd hh:mm:ss"
 TRADING_DAY_START = time(18, 0)
-OUTLINE_BORDER = Side(style="thin")
+OUTLINE_BORDER = Side(style="thin", color="FF000000")
 
 
 def normalized_key(value: str) -> str:
@@ -136,7 +136,7 @@ def trade_values(row: dict[str, str], row_number: int) -> list[object]:
             open_price = open_price or sell_price
             close_price = close_price or buy_price
 
-    commission = parse_amount(find_value(row, "Commission", "Commissions"), default=Decimal("0"))
+    commission = -abs(parse_amount(find_value(row, "Commission", "Commissions"), default=Decimal("0")))
     pnl = parse_amount(find_value(row, "PnL", "pnl"))
     ticket = find_value(row, "Ticket #", "Ticket", "buyFillId", "Buy Fill ID", default=str(row_number))
 
@@ -171,9 +171,9 @@ def apply_trade_row_formatting(worksheet, excel_row: int) -> None:
         worksheet.cell(excel_row, 9).fill = PatternFill(fill_type="solid", fgColor="FFFF00")
 
 
-def trading_day(close_time: datetime) -> date:
-    day = close_time.date()
-    return day + timedelta(days=1) if close_time.time() >= TRADING_DAY_START else day
+def trading_day(open_time: datetime) -> date:
+    day = open_time.date()
+    return day + timedelta(days=1) if open_time.time() >= TRADING_DAY_START else day
 
 
 def apply_outline_border(
@@ -199,9 +199,9 @@ def apply_trading_day_formatting(worksheet, first_trade_row: int, last_trade_row
             worksheet.cell(row, column).border = Border()
 
     group_start = first_trade_row
-    group_day = trading_day(worksheet.cell(group_start, 7).value)
+    group_day = trading_day(worksheet.cell(group_start, 5).value)
     for row in range(first_trade_row + 1, last_trade_row + 1):
-        row_day = trading_day(worksheet.cell(row, 7).value)
+        row_day = trading_day(worksheet.cell(row, 5).value)
         if row_day == group_day:
             continue
 
@@ -251,10 +251,13 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
         (row for row in range(2, worksheet.max_row + 1) if worksheet.cell(row, 1).value == "Total:"),
         worksheet.max_row + 1,
     )
-    existing_keys = {
-        trade_key([worksheet.cell(row, column).value for column in range(1, 12)])
+    trade_rows = [
+        [worksheet.cell(row, column).value for column in range(1, 12)]
         for row in range(2, total_row)
-    }
+    ]
+    for values in trade_rows:
+        values[10] = -abs(float(values[10]))
+    existing_keys = {trade_key(values) for values in trade_rows}
 
     new_trades: list[list[object]] = []
     with csv_path.open("r", newline="", encoding="utf-8-sig") as source:
@@ -267,10 +270,6 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
             existing_keys.add(key)
             new_trades.append(values)
 
-    trade_rows = [
-        [worksheet.cell(row, column).value for column in range(1, 12)]
-        for row in range(2, total_row)
-    ]
     trade_rows.extend(new_trades)
 
     if total_row <= worksheet.max_row:
@@ -280,22 +279,28 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
     if existing_trade_count:
         worksheet.delete_rows(2, existing_trade_count)
     if trade_rows:
-        trade_rows.sort(key=lambda values: values[6], reverse=True)
+        trade_rows.sort(key=lambda values: values[4])
 
     for values in trade_rows:
         worksheet.append(values + [None, None])
         excel_row = worksheet.max_row
-        worksheet.cell(excel_row, 12, f"=J{excel_row}-K{excel_row}")
+        worksheet.cell(excel_row, 12, f"=SUM(J{excel_row}:K{excel_row})")
         apply_trade_row_formatting(worksheet, excel_row)
 
     total_row = worksheet.max_row + 1
     worksheet.cell(total_row, 1, "Total:")
+    worksheet.cell(total_row, 10, f"=SUM(J2:J{total_row - 1})")
+    worksheet.cell(total_row, 11, f"=SUM(K2:K{total_row - 1})")
     worksheet.cell(total_row, 12, f"=SUM(L2:L{total_row - 1})")
     if trade_rows:
         apply_trading_day_formatting(worksheet, 2, total_row - 1)
     worksheet.cell(total_row, 13, f"=SUM(M2:M{total_row - 1})")
     worksheet.cell(total_row, 1).font = header_font
+    worksheet.cell(total_row, 10).font = header_font
+    worksheet.cell(total_row, 11).font = header_font
     worksheet.cell(total_row, 12).font = header_font
+    worksheet.cell(total_row, 10).number_format = CURRENCY_FORMAT
+    worksheet.cell(total_row, 11).number_format = CURRENCY_FORMAT
     worksheet.cell(total_row, 12).number_format = CURRENCY_FORMAT
     worksheet.cell(total_row, 13).font = header_font
     worksheet.cell(total_row, 13).number_format = CURRENCY_FORMAT
@@ -310,10 +315,10 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
 
 def main() -> None:
     csv_files = sorted(IMPORTS_DIR.glob("*.csv"))
-    if not csv_files:
+    output_path = CONVERTED_DIR / "main_trade_history.xlsx"
+    if not csv_files and not output_path.exists():
         raise SystemExit(f"No CSV files found in {IMPORTS_DIR}")
 
-    output_path = CONVERTED_DIR / "main_trade_history.xlsx"
     if output_path.exists():
         workbook = load_workbook(output_path)
     else:
@@ -329,28 +334,126 @@ def main() -> None:
 
     if summary.max_row:
         summary.delete_rows(1, summary.max_row)
-    summary.append(["Worksheet", "Total PnL", "Remaining Amount Until Funding"])
+    summary_headers = [
+        "Account",
+        "Status",
+        "Total PnL",
+        "Successful Trades",
+        "Failed Trades",
+        "Win Percentage",
+        "Remaining Amount Until Funding",
+    ]
+    summary.append(summary_headers)
     summary.freeze_panes = "A2"
     header_font = Font(bold=True)
     for cell in summary[1]:
         cell.font = header_font
 
+    accounts = []
     for csv_path in csv_files:
-        worksheet, total_row, new_count = update_trade_worksheet(workbook, csv_path)
+        worksheet, _, new_count = update_trade_worksheet(workbook, csv_path)
+        status = (
+            "Inactive"
+            if re.search(r"\binactive\b", csv_path.name, re.IGNORECASE)
+            else "Active"
+        )
+        accounts.append((worksheet, status))
+        print(f"{worksheet.title}: added {new_count} new trades")
+
+    accounts.sort(
+        key=lambda account: (
+            account[1],
+            account[0].title.casefold(),
+        )
+    )
+    for worksheet, status in accounts:
         summary_row = summary.max_row + 1
         escaped_name = worksheet.title.replace("'", "''")
-        summary.append([worksheet.title, f"='{escaped_name}'!L{total_row}", f"=3000-B{summary_row}"])
-        summary.cell(summary_row, 2).number_format = CURRENCY_FORMAT
+        account_total_row = next(
+            (
+                row
+                for row in range(2, worksheet.max_row + 1)
+                if worksheet.cell(row, 1).value == "Total:"
+            ),
+            None,
+        )
+        if account_total_row is None:
+            raise ValueError(f"Missing Total row in account worksheet {worksheet.title!r}")
+        pnl_range = f"'{escaped_name}'!L2:L{account_total_row - 1}"
+        win_percentage_formula = (
+            f"=IF(SUM(D{summary_row}:E{summary_row})=0,0,"
+            f"D{summary_row}/SUM(D{summary_row}:E{summary_row}))"
+        )
+        summary.append(
+            [
+                worksheet.title,
+                status,
+                f"='{escaped_name}'!L{account_total_row}",
+                f'=COUNTIF({pnl_range},">0")',
+                f'=COUNTIF({pnl_range},"<0")',
+                win_percentage_formula,
+                f"=3000-C{summary_row}",
+            ]
+        )
         summary.cell(summary_row, 3).number_format = CURRENCY_FORMAT
-        print(f"{worksheet.title}: added {new_count} new trades")
+        summary.cell(summary_row, 4).number_format = "0"
+        summary.cell(summary_row, 5).number_format = "0"
+        summary.cell(summary_row, 6).number_format = "0.00%"
+        summary.cell(summary_row, 7).number_format = CURRENCY_FORMAT
 
     summary_total_row = summary.max_row + 1
     summary.cell(summary_total_row, 1, "Total:")
-    summary.cell(summary_total_row, 2, f"=SUM(B2:B{summary_total_row - 1})")
+    summary.cell(summary_total_row, 3, f"=SUM(C2:C{summary_total_row - 1})")
+    summary.cell(summary_total_row, 4, f"=SUM(D2:D{summary_total_row - 1})")
+    summary.cell(summary_total_row, 5, f"=SUM(E2:E{summary_total_row - 1})")
+    summary.cell(
+        summary_total_row,
+        6,
+        f"=IF(SUM(D2:E{summary_total_row - 1})=0,0,"
+        f"SUM(D2:D{summary_total_row - 1})/SUM(D2:E{summary_total_row - 1}))",
+    )
     summary.cell(summary_total_row, 1).font = header_font
-    summary.cell(summary_total_row, 2).font = header_font
-    summary.cell(summary_total_row, 2).number_format = CURRENCY_FORMAT
+    summary.cell(summary_total_row, 3).font = header_font
+    summary.cell(summary_total_row, 4).font = header_font
+    summary.cell(summary_total_row, 5).font = header_font
+    summary.cell(summary_total_row, 6).font = header_font
+    summary.cell(summary_total_row, 3).number_format = CURRENCY_FORMAT
+    summary.cell(summary_total_row, 4).number_format = "0"
+    summary.cell(summary_total_row, 5).number_format = "0"
+    summary.cell(summary_total_row, 6).number_format = "0.00%"
     autosize_columns(summary)
+    summary.column_dimensions["D"].width = 20
+    summary.column_dimensions["E"].width = 17
+    summary.column_dimensions["F"].width = 17
+
+    default_sheet = workbook["Sheet"] if "Sheet" in workbook.sheetnames else None
+    if default_sheet is not None and not any(
+        cell.value is not None for row in default_sheet.iter_rows() for cell in row
+    ):
+        workbook.remove(default_sheet)
+
+    active_account_names = {
+        worksheet.title.casefold()
+        for worksheet, status in accounts
+        if status == "Active"
+    }
+    account_worksheets = [
+        worksheet
+        for worksheet in workbook.worksheets
+        if worksheet is not summary and worksheet.title != "Sheet"
+    ]
+    account_worksheets.sort(
+        key=lambda worksheet: (
+            worksheet.title.casefold() not in active_account_names,
+            worksheet.title.casefold(),
+        )
+    )
+    other_worksheets = [
+        worksheet
+        for worksheet in workbook.worksheets
+        if worksheet is not summary and worksheet not in account_worksheets
+    ]
+    workbook._sheets = [summary, *account_worksheets, *other_worksheets]
 
     CONVERTED_DIR.mkdir(parents=True, exist_ok=True)
     workbook.save(output_path)
