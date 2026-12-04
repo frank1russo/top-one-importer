@@ -315,7 +315,7 @@ def update_trade_worksheet(workbook: Workbook, csv_path: Path) -> tuple[object, 
 
 def main() -> None:
     csv_files = sorted(IMPORTS_DIR.glob("*.csv"))
-    output_path = CONVERTED_DIR / "main_trade_history.xlsx"
+    output_path = CONVERTED_DIR / "top_one_futures_trade_history.xlsx"
     if not csv_files and not output_path.exists():
         raise SystemExit(f"No CSV files found in {IMPORTS_DIR}")
 
