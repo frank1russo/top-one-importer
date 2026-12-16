@@ -1,3 +1,4 @@
+import calendar
 import csv
 import re
 from datetime import date, datetime, time, timedelta, timezone
@@ -34,6 +35,7 @@ CURRENCY_FORMAT = '$#,##0.00;($#,##0.00);$0.00'
 DATETIME_FORMAT = "yyyy/mm/dd hh:mm:ss"
 TRADING_DAY_START = time(18, 0)
 OUTLINE_BORDER = Side(style="thin", color="FF000000")
+DAILY_BREAKDOWN_SUFFIX = " Daily Breakdown"
 
 
 def normalized_key(value: str) -> str:
@@ -216,6 +218,143 @@ def apply_trading_day_formatting(worksheet, first_trade_row: int, last_trade_row
     apply_outline_border(worksheet, group_start, last_trade_row, 1, len(HEADERS))
 
 
+def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
+    title_prefix = account_worksheet.title[: 31 - len(DAILY_BREAKDOWN_SUFFIX)]
+    breakdown_title = f"{title_prefix}{DAILY_BREAKDOWN_SUFFIX}"
+    if breakdown_title == account_worksheet.title:
+        raise ValueError(
+            f"Daily breakdown name conflicts with account worksheet {breakdown_title!r}"
+        )
+    if breakdown_title in workbook.sheetnames:
+        breakdown = workbook[breakdown_title]
+        if breakdown.cell(1, 1).value not in (None, "Week"):
+            raise ValueError(f"Daily breakdown name conflicts with worksheet {breakdown_title!r}")
+        breakdown.delete_rows(1, breakdown.max_row)
+    else:
+        breakdown = workbook.create_sheet(breakdown_title)
+
+    total_row = next(
+        (
+            row
+            for row in range(2, account_worksheet.max_row + 1)
+            if account_worksheet.cell(row, 1).value == "Total:"
+        ),
+        None,
+    )
+    if total_row is None:
+        raise ValueError(f"Missing Total row in account worksheet {account_worksheet.title!r}")
+
+    daily_total_rows: dict[date, list[int]] = {}
+    if total_row > 2:
+        group_start = 2
+        group_day = trading_day(account_worksheet.cell(group_start, 5).value)
+        for row in range(group_start + 1, total_row):
+            row_day = trading_day(account_worksheet.cell(row, 5).value)
+            if row_day == group_day:
+                continue
+            daily_total_rows.setdefault(group_day, []).append(row - 1)
+            group_start = row
+            group_day = row_day
+        daily_total_rows.setdefault(group_day, []).append(total_row - 1)
+
+    breakdown_headers = [
+        "Week",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Weekly PnL",
+        "Monthly PnL",
+    ]
+    breakdown.append(breakdown_headers)
+    breakdown.freeze_panes = "A2"
+    header_font = Font(bold=True)
+    for cell in breakdown[1]:
+        cell.font = header_font
+
+    if daily_total_rows:
+        escaped_name = account_worksheet.title.replace("'", "''")
+        start_week = min(daily_total_rows) - timedelta(days=min(daily_total_rows).weekday())
+        last_day = max(daily_total_rows)
+        month_end = date(
+            last_day.year,
+            last_day.month,
+            calendar.monthrange(last_day.year, last_day.month)[1],
+        )
+        end_week = month_end - timedelta(days=month_end.weekday())
+        week_rows: dict[date, int] = {}
+        daily_cells: dict[date, str] = {}
+
+        week_start = start_week
+        while week_start <= end_week:
+            friday = week_start + timedelta(days=4)
+            excel_row = breakdown.max_row + 1
+            week_rows[week_start] = excel_row
+            breakdown.append(
+                [
+                    f"{week_start:%m/%d}-{friday:%m/%d/%Y}",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
+            )
+            for weekday in range(5):
+                day = week_start + timedelta(days=weekday)
+                column = weekday + 2
+                if day in daily_total_rows:
+                    references = ", ".join(
+                        f"'{escaped_name}'!M{row}" for row in daily_total_rows[day]
+                    )
+                    breakdown.cell(excel_row, column, f"=SUM({references})")
+                else:
+                    breakdown.cell(excel_row, column, 0)
+                daily_cells[day] = breakdown.cell(excel_row, column).coordinate
+
+            weekly_cells = [
+                daily_cells[week_start + timedelta(days=weekday)]
+                for weekday in range(5)
+            ]
+            weekend_references = [
+                f"'{escaped_name}'!M{row}"
+                for day in (week_start + timedelta(days=5), week_start + timedelta(days=6))
+                for row in daily_total_rows.get(day, [])
+            ]
+            weekly_references = [*weekly_cells, *weekend_references]
+            breakdown.cell(excel_row, 7, f"=SUM({', '.join(weekly_references)})")
+            for column in range(2, 8 + 1):
+                breakdown.cell(excel_row, column).number_format = CURRENCY_FORMAT
+            week_start += timedelta(days=7)
+
+        month_days: dict[tuple[int, int], list[str]] = {}
+        for day, rows in daily_total_rows.items():
+            month_key = (day.year, day.month)
+            if day.weekday() < 5:
+                month_days.setdefault(month_key, []).append(daily_cells[day])
+            else:
+                month_days.setdefault(month_key, []).extend(
+                    f"'{escaped_name}'!M{row}" for row in rows
+                )
+
+        for (year, month), references in month_days.items():
+            month_end = date(year, month, calendar.monthrange(year, month)[1])
+            final_week = month_end - timedelta(days=month_end.weekday())
+            excel_row = week_rows[final_week]
+            breakdown.cell(excel_row, 8, f"=SUM({', '.join(references)})")
+            breakdown.cell(excel_row, 8).number_format = CURRENCY_FORMAT
+
+    breakdown.column_dimensions["A"].width = 24
+    for column in ("B", "C", "D", "E", "F"):
+        breakdown.column_dimensions[column].width = 14
+    breakdown.column_dimensions["G"].width = 16
+    breakdown.column_dimensions["H"].width = 16
+    return breakdown
+
+
 def trade_key(values: list[object]) -> tuple[object, ...]:
     ticket = str(values[0]).strip()
     return ("ticket", ticket) if ticket else ("trade", *values[1:])
@@ -350,8 +489,11 @@ def main() -> None:
         cell.font = header_font
 
     accounts = []
+    daily_breakdowns = {}
     for csv_path in csv_files:
         worksheet, _, new_count = update_trade_worksheet(workbook, csv_path)
+        daily_breakdown = create_daily_breakdown_worksheet(workbook, worksheet)
+        daily_breakdowns[worksheet.title] = daily_breakdown
         status = (
             "Inactive"
             if re.search(r"\binactive\b", csv_path.name, re.IGNORECASE)
@@ -366,6 +508,7 @@ def main() -> None:
             account[0].title.casefold(),
         )
     )
+    daily_breakdown_titles = {sheet.title for sheet in daily_breakdowns.values()}
     for worksheet, status in accounts:
         summary_row = summary.max_row + 1
         escaped_name = worksheet.title.replace("'", "''")
@@ -440,7 +583,10 @@ def main() -> None:
     account_worksheets = [
         worksheet
         for worksheet in workbook.worksheets
-        if worksheet is not summary and worksheet.title != "Sheet"
+        if worksheet is not summary
+        and worksheet.title != "Sheet"
+        and worksheet.title not in daily_breakdown_titles
+        and not worksheet.title.endswith(DAILY_BREAKDOWN_SUFFIX)
     ]
     account_worksheets.sort(
         key=lambda worksheet: (
@@ -451,9 +597,20 @@ def main() -> None:
     other_worksheets = [
         worksheet
         for worksheet in workbook.worksheets
-        if worksheet is not summary and worksheet not in account_worksheets
+        if worksheet is not summary
+        and worksheet not in account_worksheets
+        and worksheet.title not in daily_breakdown_titles
     ]
-    workbook._sheets = [summary, *account_worksheets, *other_worksheets]
+    ordered_account_sheets = []
+    for worksheet in account_worksheets:
+        ordered_account_sheets.append(worksheet)
+        if worksheet.title in daily_breakdowns:
+            ordered_account_sheets.append(daily_breakdowns[worksheet.title])
+    workbook._sheets = [
+        summary,
+        *ordered_account_sheets,
+        *other_worksheets,
+    ]
 
     CONVERTED_DIR.mkdir(parents=True, exist_ok=True)
     workbook.save(output_path)

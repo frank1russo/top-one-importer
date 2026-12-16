@@ -14,6 +14,9 @@ imports folder appear on the summary. Account worksheets are ordered with Active
 alphabetically within each group. Win percentage is winning trades divided by wins plus losses;
 breakeven trades are excluded.
 
+Each imported account also gets an `Account number Daily Breakdown` worksheet. It lists Monday-Friday
+PnL by calendar week, with weekly PnL and the month's PnL on the final week of each month.
+
 To download the csv files log into your accounts at toponefutures.com, click on the account tab on
 the left and choose an account. Scroll to the bottom of the account page, click the Trade History 
 tab, and click the Download CSV button on the right above the table. 
