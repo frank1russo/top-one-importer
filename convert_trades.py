@@ -7,6 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Border, Font, PatternFill, Side
 
 
@@ -227,7 +228,7 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
         )
     if breakdown_title in workbook.sheetnames:
         breakdown = workbook[breakdown_title]
-        if breakdown.cell(1, 1).value not in (None, "Week"):
+        if breakdown.cell(1, 1).value not in (None, "Week", "Monday"):
             raise ValueError(f"Daily breakdown name conflicts with worksheet {breakdown_title!r}")
         breakdown.delete_rows(1, breakdown.max_row)
     else:
@@ -258,7 +259,6 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
         daily_total_rows.setdefault(group_day, []).append(total_row - 1)
 
     breakdown_headers = [
-        "Week",
         "Monday",
         "Tuesday",
         "Wednesday",
@@ -288,32 +288,44 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
 
         week_start = start_week
         while week_start <= end_week:
-            friday = week_start + timedelta(days=4)
-            excel_row = breakdown.max_row + 1
-            week_rows[week_start] = excel_row
-            breakdown.append(
-                [
-                    f"{week_start:%m/%d}-{friday:%m/%d/%Y}",
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ]
-            )
+            date_row = breakdown.max_row + 1
+            pnl_row = date_row + 1
+            week_rows[week_start] = pnl_row
+            breakdown.append([None] * 7)
+            breakdown.append([None] * 7)
             for weekday in range(5):
                 day = week_start + timedelta(days=weekday)
-                column = weekday + 2
+                column = weekday + 1
+                date_cell = breakdown.cell(date_row, column, day)
+                date_cell.number_format = "m/d/yyyy"
+                date_cell.font = header_font
                 if day in daily_total_rows:
                     references = ", ".join(
                         f"'{escaped_name}'!M{row}" for row in daily_total_rows[day]
                     )
-                    breakdown.cell(excel_row, column, f"=SUM({references})")
+                    breakdown.cell(pnl_row, column, f"=SUM({references})")
                 else:
-                    breakdown.cell(excel_row, column, 0)
-                daily_cells[day] = breakdown.cell(excel_row, column).coordinate
+                    breakdown.cell(pnl_row, column, 0)
+                breakdown.cell(pnl_row, column).number_format = CURRENCY_FORMAT
+                daily_cells[day] = breakdown.cell(pnl_row, column).coordinate
+                apply_outline_border(breakdown, date_row, pnl_row, column, column)
+
+            breakdown.conditional_formatting.add(
+                f"A{pnl_row}:E{pnl_row}",
+                CellIsRule(
+                    operator="greaterThanOrEqual",
+                    formula=["0"],
+                    font=Font(color="FF008000"),
+                ),
+            )
+            breakdown.conditional_formatting.add(
+                f"A{pnl_row}:E{pnl_row}",
+                CellIsRule(
+                    operator="lessThan",
+                    formula=["0"],
+                    font=Font(color="FFFF0000"),
+                ),
+            )
 
             weekly_cells = [
                 daily_cells[week_start + timedelta(days=weekday)]
@@ -325,9 +337,8 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
                 for row in daily_total_rows.get(day, [])
             ]
             weekly_references = [*weekly_cells, *weekend_references]
-            breakdown.cell(excel_row, 7, f"=SUM({', '.join(weekly_references)})")
-            for column in range(2, 8 + 1):
-                breakdown.cell(excel_row, column).number_format = CURRENCY_FORMAT
+            breakdown.cell(pnl_row, 6, f"=SUM({', '.join(weekly_references)})")
+            breakdown.cell(pnl_row, 6).number_format = CURRENCY_FORMAT
             week_start += timedelta(days=7)
 
         month_days: dict[tuple[int, int], list[str]] = {}
@@ -343,15 +354,14 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
         for (year, month), references in month_days.items():
             month_end = date(year, month, calendar.monthrange(year, month)[1])
             final_week = month_end - timedelta(days=month_end.weekday())
-            excel_row = week_rows[final_week]
-            breakdown.cell(excel_row, 8, f"=SUM({', '.join(references)})")
-            breakdown.cell(excel_row, 8).number_format = CURRENCY_FORMAT
+            pnl_row = week_rows[final_week]
+            breakdown.cell(pnl_row, 7, f"=SUM({', '.join(references)})")
+            breakdown.cell(pnl_row, 7).number_format = CURRENCY_FORMAT
 
-    breakdown.column_dimensions["A"].width = 24
-    for column in ("B", "C", "D", "E", "F"):
+    for column in ("A", "B", "C", "D", "E"):
         breakdown.column_dimensions[column].width = 14
+    breakdown.column_dimensions["F"].width = 16
     breakdown.column_dimensions["G"].width = 16
-    breakdown.column_dimensions["H"].width = 16
     return breakdown
 
 
