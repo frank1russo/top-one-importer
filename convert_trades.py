@@ -313,9 +313,10 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
             breakdown.conditional_formatting.add(
                 f"A{pnl_row}:E{pnl_row}",
                 CellIsRule(
-                    operator="greaterThanOrEqual",
+                    operator="greaterThan",
                     formula=["0"],
-                    font=Font(color="FF008000"),
+                    font=Font(color="FFFFFFFF"),
+                    fill=PatternFill(fill_type="solid", fgColor="FF008000"),
                 ),
             )
             breakdown.conditional_formatting.add(
@@ -323,7 +324,8 @@ def create_daily_breakdown_worksheet(workbook: Workbook, account_worksheet):
                 CellIsRule(
                     operator="lessThan",
                     formula=["0"],
-                    font=Font(color="FFFF0000"),
+                    font=Font(color="FFFFFFFF"),
+                    fill=PatternFill(fill_type="solid", fgColor="FFFF0000"),
                 ),
             )
 

@@ -52,13 +52,14 @@ class DailyBreakdownTests(unittest.TestCase):
         daily_pnl_rules = breakdown.conditional_formatting["A3:E3"]
         self.assertEqual(
             [rule.operator for rule in daily_pnl_rules],
-            ["greaterThanOrEqual", "lessThan"],
+            ["greaterThan", "lessThan"],
         )
         self.assertEqual([rule.formula for rule in daily_pnl_rules], [["0"], ["0"]])
-        self.assertTrue(all(rule.dxf.fill is None for rule in daily_pnl_rules))
         self.assertTrue(
             all(
-                rule.dxf.font.color.rgb == color
+                rule.dxf.font.color.rgb == "FFFFFFFF"
+                and rule.dxf.fill.fill_type == "solid"
+                and rule.dxf.fill.fgColor.rgb == color
                 for rule, color in zip(daily_pnl_rules, ("FF008000", "FFFF0000"))
             )
         )
